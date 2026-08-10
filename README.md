@@ -37,6 +37,9 @@ AquesTalk風記法は読みもアクセントも決まっているので、OFF �
 
 | モデル | 入力 | 出力 |
 | --- | --- | --- |
+現状と残りは [resume.md](resume.md) にまとめてあります。
+（**WASM はブラウザでのテストがまだです。** node では動いています。）
+
 | `predict_duration` | 音素列 | 各音素の長さ（秒） |
 | `predict_intonation` | モーラ + アクセント | 各モーラの音高（log F0） |
 | `decode` | f0 + 音素 one-hot | 波形（24kHz モノラル） |

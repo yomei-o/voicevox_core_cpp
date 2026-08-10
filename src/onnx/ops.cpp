@@ -121,9 +121,76 @@ std::vector<int64_t> BroadcastShape(const std::vector<int64_t>& a, const std::ve
 
 // ---- 要素ごとの演算 ---------------------------------------------------------
 
+namespace {
+
+// 大きいテンソルだけ並列にする。小さいうちはスレッドを起こす方が高くつく。
+constexpr int64_t kParallelThreshold = 1 << 15;
+
+template <typename Fn>
+void MaybeParallel(int64_t count, Fn&& body) {
+  if (count < kParallelThreshold) {
+    body(0, count);
+    return;
+  }
+  ParallelFor(count, body);
+}
+
+// float 同士の四則演算。要素ごとに型を見に行かない分だけ速い。
+template <typename Op>
+void FloatElementwise(const float* a, bool a_scalar, const float* b, bool b_scalar, float* out,
+                      int64_t count, Op op) {
+  MaybeParallel(count, [&](int64_t lo, int64_t hi) {
+    if (b_scalar) {
+      const float y = b[0];
+      for (int64_t k = lo; k < hi; ++k) out[k] = op(a[k], y);
+    } else if (a_scalar) {
+      const float x = a[0];
+      for (int64_t k = lo; k < hi; ++k) out[k] = op(x, b[k]);
+    } else {
+      for (int64_t k = lo; k < hi; ++k) out[k] = op(a[k], b[k]);
+    }
+  });
+}
+
+}  // namespace
+
 Tensor Binary(const Tensor& a, const Tensor& b, BinaryOp op) {
   Tensor out;
   out.Alloc(BinaryResultType(a, b, op), BroadcastShape(a.shape, b.shape));
+
+  // 一番よく通る「float 同士、同じ形かどちらかがスカラー」を先に片付ける。
+  // decode の Add / Mul / Div がここに集まる。
+  if (!a.IsInt() && !b.IsInt() && !out.IsInt()) {
+    const int64_t count = out.numel();
+    const bool a_direct = a.numel() == count;
+    const bool b_direct = b.numel() == count;
+    const bool a_scalar = a.numel() == 1;
+    const bool b_scalar = b.numel() == 1;
+    if ((a_direct || a_scalar) && (b_direct || b_scalar)) {
+      const float* pa = a.f.data();
+      const float* pb = b.f.data();
+      float* po = out.f.data();
+      switch (op) {
+        case BinaryOp::kAdd:
+          FloatElementwise(pa, a_scalar, pb, b_scalar, po, count,
+                           [](float x, float y) { return x + y; });
+          return out;
+        case BinaryOp::kSub:
+          FloatElementwise(pa, a_scalar, pb, b_scalar, po, count,
+                           [](float x, float y) { return x - y; });
+          return out;
+        case BinaryOp::kMul:
+          FloatElementwise(pa, a_scalar, pb, b_scalar, po, count,
+                           [](float x, float y) { return x * y; });
+          return out;
+        case BinaryOp::kDiv:
+          FloatElementwise(pa, a_scalar, pb, b_scalar, po, count,
+                           [](float x, float y) { return x / y; });
+          return out;
+        default: break;  // Pow と比較演算は下の一般形へ
+      }
+    }
+  }
 
   const bool int_math = a.IsInt() && b.IsInt();
   if (int_math) {
@@ -211,10 +278,22 @@ Tensor Unary(const Tensor& x, UnaryOp op) {
 Tensor LeakyRelu(const Tensor& x, float alpha) {
   Tensor out;
   out.Alloc(DType::kFloat, x.shape);
-  for (size_t k = 0; k < x.size(); ++k) {
-    const float v = x.AsFloat(k);
-    out.f[k] = v >= 0.f ? v : alpha * v;
+  if (x.IsInt()) {
+    for (size_t k = 0; k < x.size(); ++k) {
+      const float v = x.AsFloat(k);
+      out.f[k] = v >= 0.f ? v : alpha * v;
+    }
+    return out;
   }
+  // decode では 69 回呼ばれて全部大きいので、並列にする価値がある。
+  const float* src = x.f.data();
+  float* dst = out.f.data();
+  MaybeParallel(out.numel(), [&](int64_t lo, int64_t hi) {
+    for (int64_t k = lo; k < hi; ++k) {
+      const float v = src[k];
+      dst[k] = v >= 0.f ? v : alpha * v;
+    }
+  });
   return out;
 }
 
@@ -868,14 +947,24 @@ Tensor Conv1D(const Tensor& x, const Tensor& w, const Tensor* b, const ConvParam
   out.Alloc(DType::kFloat, {batch, out_ch, out_len});
   const int64_t out_per_group = out_ch / group;
 
-  ParallelFor(batch * out_ch, [&](int64_t lo, int64_t hi) {
+  // 長さ方向をタイルに切る。HiFi-GAN の後ろの層は長さが 10 万を超えるので、
+  // 出力チャンネルだけで割ると入力を毎回キャッシュ外から読み直すことになる。
+  // (ic と k を回す順番は変えていないので、結果はビット単位で同じ。)
+  const int64_t tile = std::min<int64_t>(out_len, 4096);
+  const int64_t tiles = (out_len + tile - 1) / tile;
+
+  ParallelFor(batch * tiles * out_ch, [&](int64_t lo, int64_t hi) {
     for (int64_t idx = lo; idx < hi; ++idx) {
-      const int64_t n = idx / out_ch;
       const int64_t oc = idx % out_ch;
+      const int64_t rest = idx / out_ch;
+      const int64_t ti = rest % tiles;
+      const int64_t n = rest / tiles;
+      const int64_t begin = ti * tile;
+      const int64_t end = std::min(begin + tile, out_len);
       const int64_t gi = oc / out_per_group;
 
-      float* dst = out.f.data() + idx * out_len;
-      std::fill_n(dst, out_len, b ? b->f[oc] : 0.f);
+      float* dst = out.f.data() + (n * out_ch + oc) * out_len;
+      std::fill(dst + begin, dst + end, b ? b->f[oc] : 0.f);
 
       for (int64_t ic = 0; ic < group_in_ch; ++ic) {
         const float* src = x.f.data() + (n * in_ch + gi * group_in_ch + ic) * in_len;
@@ -887,8 +976,8 @@ Tensor Conv1D(const Tensor& x, const Tensor& w, const Tensor* b, const ConvParam
           const int64_t offset = k * dilation - pad_begin;
           int64_t first = offset >= 0 ? 0 : (-offset + stride - 1) / stride;
           int64_t last = (in_len - offset + stride - 1) / stride;
-          first = std::max<int64_t>(first, 0);
-          last = std::min(last, out_len);
+          first = std::max(first, begin);
+          last = std::min(last, end);
           if (stride == 1) {
             const float* s = src + offset;
             for (int64_t o = first; o < last; ++o) dst[o] += wv * s[o];
