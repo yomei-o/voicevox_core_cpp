@@ -1,0 +1,11 @@
+build/
+out/
+
+# モデルデータは再配布できないので入れない (README の手順で各自用意する)。
+model/
+*.onnx
+*.vvm
+*.vv_bin
+
+# 生成物
+*.wav
