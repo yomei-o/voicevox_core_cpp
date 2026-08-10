@@ -61,6 +61,14 @@ fs::path FindModel(const fs::path& dir, std::initializer_list<const char*> names
   throw std::runtime_error(dir.u8string() + " に " + tried + " がありません");
 }
 
+// Emscripten の NODERAWFS では getcwd が失敗することがあるので、
+// 絶対パスにできなければ渡された文字列をそのまま返す。
+std::string Displayable(const fs::path& path) {
+  std::error_code ec;
+  const fs::path absolute = fs::absolute(path, ec);
+  return (ec ? path : absolute).u8string();
+}
+
 double SecondsSince(std::chrono::steady_clock::time_point start) {
   const auto now = std::chrono::steady_clock::now();
   return std::chrono::duration<double>(now - start).count();
@@ -97,7 +105,7 @@ int main(int argc, char** argv) {
       const fs::path pd = FindModel(model_path, {"pd", "predict_duration"});
       const fs::path pi = FindModel(model_path, {"pi", "predict_intonation"});
       const fs::path d = FindModel(model_path, {"d", "decode"});
-      std::printf("モデル: %s\n", fs::absolute(model_path).u8string().c_str());
+      std::printf("モデル: %s\n", Displayable(model_path).c_str());
       for (const fs::path& p : {pd, pi, d}) {
         std::printf("  %-24s %6.1f MB\n", p.filename().u8string().c_str(),
                     static_cast<double>(fs::file_size(p)) / (1024.0 * 1024.0));
@@ -105,7 +113,7 @@ int main(int argc, char** argv) {
       synthesizer =
           vv::Synthesizer::FromOnnxFiles(pd.u8string(), pi.u8string(), d.u8string());
     } else {
-      std::printf("モデル: %s (VVM)\n", fs::absolute(model_path).u8string().c_str());
+      std::printf("モデル: %s (VVM)\n", Displayable(model_path).c_str());
       synthesizer = vv::Synthesizer::FromVvm(model_path.u8string());
     }
 
@@ -150,7 +158,7 @@ int main(int argc, char** argv) {
       return 1;
     }
     out.close();
-    std::printf("保存しました: %s\n", fs::absolute(wav_path).u8string().c_str());
+    std::printf("保存しました: %s\n", Displayable(wav_path).c_str());
 
 #ifdef _WIN32
     std::printf("再生中...\n");

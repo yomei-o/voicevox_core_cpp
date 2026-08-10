@@ -64,6 +64,18 @@ else()
   target_compile_options(voicevox_core_cpp PRIVATE -Wall -Wextra -Wno-unused-parameter)
 endif()
 
+if(EMSCRIPTEN)
+  # Emscripten は既定で例外を投げると abort するので、明示的に有効にする。
+  target_compile_options(voicevox_core_cpp PUBLIC -fexceptions)
+  target_link_options(voicevox_core_cpp PUBLIC -fexceptions)
+
+  # WebAssembly SIMD。畳み込みの内側ループが 128bit 幅になる。
+  option(VV_WASM_SIMD "WebAssembly SIMD (-msimd128) を使う" ON)
+  if(VV_WASM_SIMD)
+    target_compile_options(voicevox_core_cpp PUBLIC -msimd128)
+  endif()
+endif()
+
 # --- OpenJTalk ---------------------------------------------------------------
 set(VV_OPEN_JTALK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/open_jtalk")
 set(VV_DIC_ARCHIVE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/open_jtalk_dic_utf_8-1.11.tar.gz")
@@ -104,9 +116,12 @@ if(VV_WITH_OPEN_JTALK)
 endif()
 
 # --- 共有ライブラリ (voicevox_core と差し替えられる形) -----------------------
-add_library(voicevox_core SHARED src/c_api.cpp)
-target_link_libraries(voicevox_core PRIVATE voicevox_core_cpp)
-set_target_properties(voicevox_core PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+# Emscripten では共有ライブラリの意味が違う (SIDE_MODULE) ので作らない。
+if(NOT EMSCRIPTEN)
+  add_library(voicevox_core SHARED src/c_api.cpp)
+  target_link_libraries(voicevox_core PRIVATE voicevox_core_cpp)
+  set_target_properties(voicevox_core PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
+endif()
 
 # --- 実行ファイル ------------------------------------------------------------
 function(vv_add_tool name)
@@ -117,6 +132,12 @@ function(vv_add_tool name)
     VV_OPEN_JTALK_DIC_DIR="${VV_DIC_DIR}")
   if(WIN32)
     target_link_libraries(${name} PRIVATE winmm shell32)
+  endif()
+  if(EMSCRIPTEN)
+    # decode だけで 55MB あるのでメモリは伸ばせるようにする。
+    # NODERAWFS は node からそのままファイルを読むため (ブラウザでは外すこと)。
+    target_link_options(${name} PRIVATE
+      -sALLOW_MEMORY_GROWTH=1 -sSTACK_SIZE=4194304 -sNODERAWFS=1 -sEXIT_RUNTIME=1)
   endif()
 endfunction()
 
@@ -134,7 +155,11 @@ vv_add_tool(analyze_text tools/analyze_text.cpp)
 # C API だけを使うサンプル。共有ライブラリ側にリンクする
 # (本家のヘッダは Windows で dllimport を張るので、DLL 経由でないと解決できない)。
 add_executable(c_api_sample tools/c_api_sample.c)
-target_link_libraries(c_api_sample PRIVATE voicevox_core)
+if(EMSCRIPTEN)
+  target_link_libraries(c_api_sample PRIVATE voicevox_core_cpp)
+else()
+  target_link_libraries(c_api_sample PRIVATE voicevox_core)
+endif()
 target_include_directories(c_api_sample PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_definitions(c_api_sample PRIVATE
   VV_MODEL_DIR="${VV_MODEL_DIR}"
@@ -142,6 +167,8 @@ target_compile_definitions(c_api_sample PRIVATE
 if(MSVC)
   target_compile_options(c_api_sample PRIVATE /utf-8)
 endif()
-add_custom_command(TARGET c_api_sample POST_BUILD
-  COMMAND ${CMAKE_COMMAND} -E copy_if_different
-          $<TARGET_FILE:voicevox_core> $<TARGET_FILE_DIR:c_api_sample>)
+if(NOT EMSCRIPTEN)
+  add_custom_command(TARGET c_api_sample POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            $<TARGET_FILE:voicevox_core> $<TARGET_FILE_DIR:c_api_sample>)
+endif()

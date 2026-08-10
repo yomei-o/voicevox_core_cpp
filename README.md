@@ -60,6 +60,32 @@ CMake が通れば他のプラットフォームでも動きます。オプシ�
 OpenJTalk の辞書 (`third_party/open_jtalk_dic_utf_8-1.11.tar.gz`) は
 初回の CMake 実行時に `build/` へ展開されます。
 
+### WASM (Emscripten)
+
+```powershell
+.\build_wasm.ps1 -Emsdk C:\path\to\emsdk       # OpenJTalk 無し
+.\build_wasm.ps1 -Emsdk C:\path\to\emsdk -OpenJtalk
+```
+
+`emsdk_env.bat` は対話シェルを開いてしまうことがあるので、スクリプトは呼ばずに
+ツールチェインファイルを直接指定しています。付けているリンクオプション:
+
+- `-fexceptions` … Emscripten は既定で例外を投げると abort するため必須
+- `-msimd128` … WebAssembly SIMD。**これだけで 2.25 倍速くなる**（`-DVV_WASM_SIMD=OFF` で外せる）
+- `-sALLOW_MEMORY_GROWTH=1` … decode だけで 55MB あるため
+- `-sNODERAWFS=1` … node からそのままファイルを読むため（ブラウザ向けには外す）
+
+スレッドは既定で使いません（`-pthread` を付けたときだけ有効）。
+node での実測（1 スレッド、この機械は ARM64 上の x64 エミュレーション）:
+
+| | 音声 1.06 秒の生成 |
+| --- | --- |
+| WASM (SIMD 無し) | 35.6 秒 |
+| WASM (SIMD 有り) | 15.8 秒 |
+| ネイティブ (4 スレッド) | 6.0 秒 |
+
+出力はネイティブ版と同じ長さ・最大 15 LSB 差（float32 の丸め相当）です。
+
 ## 使い方
 
 ```powershell

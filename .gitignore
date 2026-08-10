@@ -12,3 +12,4 @@ model/
 
 # ビルド時に展開される OpenJTalk の辞書
 open_jtalk_dic_utf_8-1.11/
+build_wasm/

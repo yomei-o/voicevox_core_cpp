@@ -14,7 +14,7 @@ namespace onnx {
 namespace ops {
 namespace {
 
-int g_threads = 0;  // 0 = ハードウェア並列数から決める
+[[maybe_unused]] int g_threads = 0;  // 0 = ハードウェア並列数から決める
 
 [[noreturn]] void Fail(const std::string& message) { throw std::runtime_error(message); }
 
@@ -647,10 +647,8 @@ Tensor ReduceCommon(const Tensor& x, std::vector<int64_t> axes, bool keepdims, b
   for (int64_t a : axes) reduced[NormalizeAxis(a, rank, "Reduce")] = true;
 
   std::vector<int64_t> out_shape;
-  int64_t reduce_count = 1;
   for (int k = 0; k < rank; ++k) {
     if (reduced[k]) {
-      reduce_count *= x.shape[k];
       if (keepdims) out_shape.push_back(1);
     } else {
       out_shape.push_back(x.shape[k]);

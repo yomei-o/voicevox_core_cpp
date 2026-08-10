@@ -174,7 +174,7 @@ int main(int argc, char** argv) {
                                });
 
     std::printf("書き出しました: %s (%.1f MB, スタイル %zu 個)\n",
-                fs::absolute(out).u8string().c_str(),
+                out.u8string().c_str(),
                 static_cast<double>(fs::file_size(out)) / (1024.0 * 1024.0), styles.size());
   } catch (const std::exception& e) {
     std::fprintf(stderr, "[エラー] %s\n", e.what());
