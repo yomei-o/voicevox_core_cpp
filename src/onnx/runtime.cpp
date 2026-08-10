@@ -1,6 +1,7 @@
 #include "runtime.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -41,6 +42,35 @@ bool TraceEnabled() {
     return value != nullptr && value[0] != '\0' && value[0] != '0';
   }();
   return enabled;
+}
+
+// 環境変数 VV_ONNX_PROFILE=1 で、演算子ごとの合計時間を最後に表示する。
+bool ProfileEnabled() {
+  static const bool enabled = [] {
+    const char* value = std::getenv("VV_ONNX_PROFILE");
+    return value != nullptr && value[0] != '\0' && value[0] != '0';
+  }();
+  return enabled;
+}
+
+struct OpCost {
+  double seconds = 0.0;
+  int calls = 0;
+};
+
+void PrintProfile(const std::map<std::string, OpCost>& costs) {
+  std::vector<std::pair<std::string, OpCost>> sorted(costs.begin(), costs.end());
+  std::sort(sorted.begin(), sorted.end(),
+            [](const auto& a, const auto& b) { return a.second.seconds > b.second.seconds; });
+  double total = 0.0;
+  for (const auto& [op, cost] : sorted) total += cost.seconds;
+
+  std::fprintf(stderr, "--- 演算子ごとの時間 (合計 %.3f 秒) ---\n", total);
+  for (const auto& [op, cost] : sorted) {
+    if (cost.seconds < total * 0.001) continue;
+    std::fprintf(stderr, "  %-18s %7.3f 秒  %5.1f%%  %d 回\n", op.c_str(), cost.seconds,
+                 100.0 * cost.seconds / (total > 0 ? total : 1), cost.calls);
+  }
 }
 
 void TraceValue(const std::string& op, const std::string& name, const Value& value) {
@@ -86,11 +116,17 @@ class Interpreter {
 
     for (size_t k = 0; k < graph.nodes.size(); ++k) {
       const Node& node = graph.nodes[k];
+      const auto started = std::chrono::steady_clock::now();
       try {
         RunNode(node, scope);
       } catch (const std::exception& e) {
         Fail("ノード " + (node.name.empty() ? node.op_type : node.name) + " (" + node.op_type +
              ") で失敗: " + e.what());
+      }
+      if (ProfileEnabled()) {
+        OpCost& cost = costs_[node.op_type];
+        cost.seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+        ++cost.calls;
       }
       if (TraceEnabled()) {
         for (const std::string& name : node.output) {
@@ -106,8 +142,11 @@ class Interpreter {
     }
   }
 
+  const std::map<std::string, OpCost>& costs() const { return costs_; }
+
  private:
   int64_t opset_;
+  std::map<std::string, OpCost> costs_;
 
   const Value& Value_(const Scope& scope, const std::string& name) const {
     const Value* v = scope.Find(name);
@@ -543,6 +582,7 @@ std::vector<Tensor> Session::Run(const std::map<std::string, Tensor>& inputs) co
 
   Interpreter interpreter(model_.opset());
   interpreter.RunGraph(model_.graph, scope);
+  if (ProfileEnabled()) PrintProfile(interpreter.costs());
 
   std::vector<Tensor> outputs;
   for (const ValueInfo& info : model_.graph.outputs) {

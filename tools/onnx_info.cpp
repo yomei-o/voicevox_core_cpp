@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "onnx/runtime.h"
+#include "runtime.h"
 
 namespace {
 

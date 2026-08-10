@@ -41,7 +41,37 @@ class Value {
 // 失敗したら std::runtime_error。
 Value Parse(const std::string& text);
 
-// 文字列を JSON のリテラルとして書き出す (簡易ライタ)。
+// 文字列を JSON のリテラルとして書き出す。
 std::string Quote(const std::string& text);
+
+// 読み込んだ値を JSON に書き戻す (詰めた形)。
+std::string Dump(const Value& value);
+
+// 詰めて書く JSON ライタ。カンマは自分で入れる。
+class Writer {
+ public:
+  Writer& BeginObject();
+  Writer& EndObject();
+  Writer& BeginArray();
+  Writer& EndArray();
+  Writer& Key(const std::string& key);
+  Writer& String(const std::string& value);
+  Writer& Number(double value);
+  Writer& Float(float value);
+  Writer& Int(int64_t value);
+  Writer& Bool(bool value);
+  Writer& Null();
+  // 出来合いの JSON をそのまま差し込む。
+  Writer& Raw(const std::string& json);
+
+  const std::string& str() const { return out_; }
+
+ private:
+  void Separate();
+
+  std::string out_;
+  bool need_comma_ = false;
+  bool after_key_ = false;
+};
 
 }  // namespace json

@@ -6,7 +6,9 @@
 #include <limits>
 #include <numeric>
 #include <stdexcept>
+#ifndef VV_NO_THREADS
 #include <thread>
+#endif
 
 namespace onnx {
 namespace ops {
@@ -714,12 +716,12 @@ Tensor Softmax(const Tensor& x, int64_t axis, bool legacy_coerce) {
   // opset 13 未満は [axis より前, axis 以降] の 2 次元にまとめてから計算する。
   // 13 以降は axis の軸だけで正規化する。
   int64_t rows = 1, cols = 1, inner = 1;
-  for (int k = 0; k < axis; ++k) rows *= x.shape[k];
+  for (int64_t k = 0; k < axis; ++k) rows *= x.shape[k];
   if (legacy_coerce) {
-    for (int k = axis; k < rank; ++k) cols *= x.shape[k];
+    for (int64_t k = axis; k < rank; ++k) cols *= x.shape[k];
   } else {
     cols = x.shape[axis];
-    for (int k = axis + 1; k < rank; ++k) inner *= x.shape[k];
+    for (int64_t k = axis + 1; k < rank; ++k) inner *= x.shape[k];
     rows *= inner;
   }
 
@@ -1049,6 +1051,17 @@ GruResult GRU(const Tensor& x, const Tensor& w, const Tensor& r, const Tensor* b
 
 void SetThreadCount(int threads) { g_threads = threads; }
 
+#ifdef VV_NO_THREADS
+
+// WASM 向け。スレッドを作らず、全部その場で回す。
+int ThreadCount() { return 1; }
+
+void ParallelFor(int64_t count, const std::function<void(int64_t, int64_t)>& body) {
+  body(0, count);
+}
+
+#else
+
 int ThreadCount() {
   if (g_threads > 0) return g_threads;
   const unsigned hardware = std::thread::hardware_concurrency();
@@ -1056,7 +1069,8 @@ int ThreadCount() {
 }
 
 void ParallelFor(int64_t count, const std::function<void(int64_t, int64_t)>& body) {
-  const int threads = std::min<int64_t>(ThreadCount(), std::max<int64_t>(count, 1));
+  const int threads = static_cast<int>(
+      std::min<int64_t>(ThreadCount(), std::max<int64_t>(count, 1)));
   if (threads <= 1 || count <= 1) {
     body(0, count);
     return;
@@ -1073,6 +1087,8 @@ void ParallelFor(int64_t count, const std::function<void(int64_t, int64_t)>& bod
   body(0, std::min(chunk, count));
   for (std::thread& worker : workers) worker.join();
 }
+
+#endif  // VV_NO_THREADS
 
 }  // namespace ops
 }  // namespace onnx

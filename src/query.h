@@ -33,6 +33,9 @@ struct AudioQuery {
   float volume_scale = 1.f;
   float pre_phoneme_length = 0.1f;
   float post_phoneme_length = 0.1f;
+  int output_sampling_rate = 24000;
+  bool output_stereo = false;
+  std::optional<std::string> kana;  // AquesTalk風記法。無いこともある
 };
 
 }  // namespace vv

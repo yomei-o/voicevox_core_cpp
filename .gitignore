@@ -9,3 +9,6 @@ model/
 
 # 生成物
 *.wav
+
+# ビルド時に展開される OpenJTalk の辞書
+open_jtalk_dic_utf_8-1.11/

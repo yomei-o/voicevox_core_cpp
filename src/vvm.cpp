@@ -2,8 +2,8 @@
 
 #include <stdexcept>
 
-#include "util/json.h"
-#include "util/zip.h"
+#include "json.h"
+#include "zip.h"
 
 namespace vvm {
 namespace {
@@ -12,7 +12,39 @@ std::string ToString(const std::vector<uint8_t>& bytes) {
   return std::string(bytes.begin(), bytes.end());
 }
 
+int HexValue(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
 }  // namespace
+
+bool ParseUuid(const std::string& text, ModelId* out) {
+  std::string hex;
+  for (const char c : text) {
+    if (c == '-') continue;
+    if (HexValue(c) < 0) return false;
+    hex.push_back(c);
+  }
+  if (hex.size() != 32) return false;
+  for (size_t k = 0; k < 16; ++k) {
+    (*out)[k] = static_cast<uint8_t>(HexValue(hex[2 * k]) * 16 + HexValue(hex[2 * k + 1]));
+  }
+  return true;
+}
+
+std::string FormatUuid(const ModelId& id) {
+  static const char* kHex = "0123456789abcdef";
+  std::string out;
+  for (size_t k = 0; k < id.size(); ++k) {
+    if (k == 4 || k == 6 || k == 8 || k == 10) out.push_back('-');
+    out.push_back(kHex[id[k] >> 4]);
+    out.push_back(kHex[id[k] & 0x0f]);
+  }
+  return out;
+}
 
 Package::Package(const std::string& utf8_path) {
   const zip::Archive archive(utf8_path);
@@ -23,6 +55,15 @@ Package::Package(const std::string& utf8_path) {
       throw std::runtime_error("VVM: 対応しているのは vvm_format_version 1 だけです (この VVM は " +
                                std::to_string(version->AsInt()) + ")");
     }
+  }
+
+  // 本家の VVM は manifest に UUID を持つ。無い場合は VoiceModel 側で
+  // 中身のハッシュから作るので、ここでは有無だけ覚えておく。
+  if (const json::Value* id = manifest.Get("id")) {
+    if (!ParseUuid(id->AsString(), &id_)) {
+      throw std::runtime_error("VVM: manifest の id が UUID ではありません: " + id->AsString());
+    }
+    has_id_ = true;
   }
 
   const std::string metas_filename =

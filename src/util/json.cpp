@@ -1,6 +1,7 @@
 #include "json.h"
 
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -235,6 +236,117 @@ Value Parse(const std::string& text) {
   parser.SkipSpace();
   if (parser.pos() != parser.size()) throw std::runtime_error("json: 末尾に余分な文字があります");
   return value;
+}
+
+namespace {
+
+void DumpInto(const Value& value, Writer* w) {
+  switch (value.type) {
+    case Value::Type::kNull: w->Null(); break;
+    case Value::Type::kBool: w->Bool(value.boolean); break;
+    case Value::Type::kNumber: w->Number(value.number); break;
+    case Value::Type::kString: w->String(value.string); break;
+    case Value::Type::kArray:
+      w->BeginArray();
+      for (const Value& item : value.array) DumpInto(item, w);
+      w->EndArray();
+      break;
+    case Value::Type::kObject:
+      w->BeginObject();
+      for (const auto& [key, item] : value.object) {
+        w->Key(key);
+        DumpInto(item, w);
+      }
+      w->EndObject();
+      break;
+  }
+}
+
+}  // namespace
+
+std::string Dump(const Value& value) {
+  Writer w;
+  DumpInto(value, &w);
+  return w.str();
+}
+
+void Writer::Separate() {
+  if (after_key_) {
+    after_key_ = false;
+    return;
+  }
+  if (need_comma_) out_ += ',';
+  need_comma_ = true;
+}
+
+Writer& Writer::BeginObject() {
+  Separate();
+  out_ += '{';
+  need_comma_ = false;
+  return *this;
+}
+Writer& Writer::EndObject() {
+  out_ += '}';
+  need_comma_ = true;
+  return *this;
+}
+Writer& Writer::BeginArray() {
+  Separate();
+  out_ += '[';
+  need_comma_ = false;
+  return *this;
+}
+Writer& Writer::EndArray() {
+  out_ += ']';
+  need_comma_ = true;
+  return *this;
+}
+Writer& Writer::Key(const std::string& key) {
+  Separate();
+  out_ += Quote(key);
+  out_ += ':';
+  after_key_ = true;
+  return *this;
+}
+Writer& Writer::String(const std::string& value) {
+  Separate();
+  out_ += Quote(value);
+  return *this;
+}
+Writer& Writer::Number(double value) {
+  Separate();
+  // 往復できる最短表記で書く。
+  char buffer[64];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  out_.append(buffer, result.ptr);
+  return *this;
+}
+Writer& Writer::Float(float value) {
+  Separate();
+  char buffer[64];
+  const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+  out_.append(buffer, result.ptr);
+  return *this;
+}
+Writer& Writer::Int(int64_t value) {
+  Separate();
+  out_ += std::to_string(value);
+  return *this;
+}
+Writer& Writer::Bool(bool value) {
+  Separate();
+  out_ += value ? "true" : "false";
+  return *this;
+}
+Writer& Writer::Null() {
+  Separate();
+  out_ += "null";
+  return *this;
+}
+Writer& Writer::Raw(const std::string& json) {
+  Separate();
+  out_ += json;
+  return *this;
 }
 
 std::string Quote(const std::string& text) {

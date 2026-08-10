@@ -21,7 +21,8 @@
 #include <mmsystem.h>
 #endif
 
-#include "onnx/ops.h"
+#include "ops.h"
+#include "open_jtalk.h"
 #include "synthesizer.h"
 
 namespace fs = std::filesystem;
@@ -77,8 +78,9 @@ int main(int argc, char** argv) {
   (void)argc;
   (void)argv;
 
-  // 引数: [AquesTalk風記法] [話者ID] [出力WAVパス] [モデル (ディレクトリ or .vvm)]
-  const std::string kana =
+  // 引数: [読み] [話者ID] [出力WAVパス] [モデル (ディレクトリ or .vvm)]
+  // 読みは AquesTalk風記法か、日本語テキスト (OpenJTalk 付きでビルドしたとき)。
+  const std::string text =
       (args.size() > 1) ? args[1]
                         : u8"ズンダモ'ンナノダ、シイプラスプラス'ノ/オエ'ヌエヌエックスエンジンカラ/"
                           u8"シャベッテ'ルノダ";
@@ -101,17 +103,29 @@ int main(int argc, char** argv) {
                     static_cast<double>(fs::file_size(p)) / (1024.0 * 1024.0));
       }
       synthesizer =
-          std::make_unique<vv::Synthesizer>(pd.u8string(), pi.u8string(), d.u8string());
+          vv::Synthesizer::FromOnnxFiles(pd.u8string(), pi.u8string(), d.u8string());
     } else {
       std::printf("モデル: %s (VVM)\n", fs::absolute(model_path).u8string().c_str());
-      synthesizer = std::make_unique<vv::Synthesizer>(model_path.u8string());
+      synthesizer = vv::Synthesizer::FromVvm(model_path.u8string());
+    }
+
+    // AquesTalk風記法かどうかは、アクセント記号があるかで見分ける。
+    // 日本語テキストのときだけ OpenJTalk の辞書を読む。
+    const bool is_kana = text.find('\'') != std::string::npos;
+    if (!is_kana && vv::OpenJtalk::available()) {
+      try {
+        synthesizer->set_open_jtalk(std::make_shared<vv::OpenJtalk>(VV_OPEN_JTALK_DIC_DIR));
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "[警告] OpenJTalk の辞書を読めません: %s\n", e.what());
+      }
     }
     std::printf("読み込み %.2f 秒 / スレッド %d\n\n", SecondsSince(load_start),
                 onnx::ops::ThreadCount());
 
-    std::printf("読み (AquesTalk風記法): %s\n", kana.c_str());
+    std::printf("読み (%s): %s\n", is_kana ? u8"AquesTalk風記法" : u8"日本語テキスト", text.c_str());
     const auto query_start = std::chrono::steady_clock::now();
-    vv::AudioQuery query = synthesizer->CreateAudioQueryFromKana(kana, style_id);
+    vv::AudioQuery query = is_kana ? synthesizer->CreateAudioQueryFromKana(text, style_id)
+                                   : synthesizer->CreateAudioQuery(text, style_id);
     std::printf("音長・音高の推論 %.2f 秒\n", SecondsSince(query_start));
 
     // 好みで調整できる。speed_scale を上げると早口になる。

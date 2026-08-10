@@ -14,9 +14,10 @@
 #include <string>
 #include <vector>
 
-#include "onnx/model.h"
-#include "util/json.h"
-#include "util/zip.h"
+#include "model.h"
+#include "vvm.h"
+#include "json.h"
+#include "zip.h"
 
 namespace fs = std::filesystem;
 
@@ -68,6 +69,29 @@ std::vector<uint8_t> ToBytes(const std::string& text) {
   return std::vector<uint8_t>(text.begin(), text.end());
 }
 
+// 中身から UUID を作る。同じモデルなら毎回同じ値になる。
+// voicevox_core は manifest の "id" を VoicevoxVoiceModelId として使うので、
+// ここを埋めておかないと本家のライブラリでは読めない。
+std::string MakeUuid(const std::vector<const std::vector<uint8_t>*>& parts) {
+  uint64_t low = 0xcbf29ce484222325ull;
+  uint64_t high = 0x9e3779b97f4a7c15ull;
+  for (const std::vector<uint8_t>* part : parts) {
+    for (const uint8_t byte : *part) {
+      low = (low ^ byte) * 0x100000001b3ull;
+      high = (high ^ (byte + 0x9e)) * 0xff51afd7ed558ccdull;
+    }
+  }
+  vvm::ModelId id{};
+  for (int k = 0; k < 8; ++k) {
+    id[k] = static_cast<uint8_t>(low >> (8 * k));
+    id[8 + k] = static_cast<uint8_t>(high >> (8 * k));
+  }
+  // UUID v4 の体裁に整える。
+  id[6] = static_cast<uint8_t>((id[6] & 0x0f) | 0x40);
+  id[8] = static_cast<uint8_t>((id[8] & 0x3f) | 0x80);
+  return vvm::FormatUuid(id);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -107,10 +131,16 @@ int main(int argc, char** argv) {
       if (k) style_table += ", ";
       style_table += json::Quote(std::to_string(styles[k])) + ": " + std::to_string(styles[k]);
     }
+    std::string uuid = MakeUuid({&pd, &pi, &d});
+    for (int k = 3; k + 1 < argc; ++k) {
+      if (std::string(argv[k]) == "--id") uuid = argv[k + 1];
+    }
+
     const std::string manifest =
         "{\n"
         "  \"vvm_format_version\": 1,\n"
         "  \"manifest_version\": \"0.0.0\",\n"
+        "  \"id\": \"" + uuid + "\",\n"
         "  \"metas_filename\": \"metas.json\",\n"
         "  \"talk\": {\n"
         "    \"predict_duration\": { \"filename\": \"predict_duration.onnx\", \"type\": \"onnx\" },\n"
